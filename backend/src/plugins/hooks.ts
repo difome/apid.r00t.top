@@ -7,9 +7,21 @@ declare module 'fastify' {
     interface FastifyInstance {
         updateBansCache: () => Promise<void>
     }
+
+    interface FastifyContextConfig {
+        logMemeResponse?: boolean
+    }
+
+    interface FastifyRequest {
+        loggedMemeResponse: string | null
+        memeImageHost: string | null
+    }
 }
 
 export default fp(async (fastify: FastifyInstance) => {
+    fastify.decorateRequest('loggedMemeResponse', null);
+    fastify.decorateRequest('memeImageHost', null);
+
     const REDIS_BAN_KEY = 'banned_ips';
     
     const localBannedIps = new Set<string>();
@@ -82,6 +94,29 @@ export default fp(async (fastify: FastifyInstance) => {
         }
     });
 
+    fastify.addHook('onSend', async (request, reply, payload) => {
+        if (
+            request.routeOptions.config.logMemeResponse &&
+            request.method === 'GET' &&
+            typeof payload === 'string' &&
+            String(reply.getHeader('content-type')).startsWith('application/json')
+        ) {
+            try {
+                const response = JSON.stringify({
+                    statusCode: reply.statusCode,
+                    imageHost: request.memeImageHost,
+                    body: JSON.parse(payload),
+                });
+                if (Buffer.byteLength(response) <= 65_535) {
+                    request.loggedMemeResponse = response;
+                }
+            } catch (error) {
+                request.log.warn({ err: error }, 'Failed to record meme response');
+            }
+        }
+        return payload;
+    });
+
     fastify.addHook('onResponse', async (request) => {
         const path = request.url;
         if (!path.startsWith('/api/v2/')) return;
@@ -102,6 +137,7 @@ export default fp(async (fastify: FastifyInstance) => {
                 path: path.split('?')[0],
                 query,
                 body: body && body !== '{}' ? body : null,
+                response: request.loggedMemeResponse,
                 userAgent,
                 country: country !== 'XX' ? country : null,
                 city,

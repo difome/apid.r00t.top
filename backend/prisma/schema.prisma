@@ -63,6 +63,7 @@ model ApiRequestLog {
   path      String
   query     String?  @db.Text
   body      String?  @db.Text
+  response  String?  @db.Text
   userAgent String?
   country   String?
   city      String?

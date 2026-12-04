@@ -19,6 +19,7 @@ const fromSafeBase64 = (str: string) => {
 
 export const memesRouter: FastifyPluginAsyncZod = async (fastify) => {
     fastify.get('/', {
+        config: { logMemeResponse: true },
         schema: {
             summary: 'Случайный мем',
             description: 'Парсит и возвращает свежий случайный мем (картинку и текстовое описание) с популярных ресурсов (например, anekdot.me). \n\n**Особенность:** Возвращаемый URL картинки пропускается через наш внутренний прокси, поэтому он никогда не блокируется в Telegram или других мессенджерах!',
@@ -44,7 +45,9 @@ export const memesRouter: FastifyPluginAsyncZod = async (fastify) => {
         const protocol = typeof forwardedProto === 'string' ? forwardedProto : request.protocol;
         const isLocalInternal = host.includes('127.0.0.1') || host.includes('localhost');
         const baseUrl = process.env.API_URL || (isLocalInternal ? '' : `${protocol}://${host}`);
-        const encodedUrl = toSafeBase64(meme.data.result.image);
+        const originalImage = meme.data.result.image;
+        request.memeImageHost = URL.parse(originalImage)?.hostname || null;
+        const encodedUrl = toSafeBase64(originalImage);
         meme.data.result.image = `${baseUrl}/api/v2/memes/image-proxy/${encodedUrl}/meme.jpg`;
         return meme;
     });

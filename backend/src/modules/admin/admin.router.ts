@@ -46,6 +46,7 @@ export async function adminRouter(fastify: FastifyInstance) {
                     userAgent: z.string().nullable(),
                     query: z.string().nullable(),
                     body: z.string().nullable(),
+                    response: z.string().nullable(),
                     country: z.string().nullable(),
                     city: z.string().nullable(),
                     createdAt: z.date()

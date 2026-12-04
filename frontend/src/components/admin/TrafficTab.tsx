@@ -15,7 +15,8 @@ import {
   ChevronDown, 
   Ban,
   Search,
-  Code
+  Code,
+  FileJson
 } from 'lucide-react'
 import { motion, AnimatePresence } from 'framer-motion'
 
@@ -24,6 +25,14 @@ const getCountryFlag = (countryCode: string | null) => {
   return countryCode.toUpperCase().replace(/./g, char => 
     String.fromCodePoint(char.charCodeAt(0) + 127397)
   );
+}
+
+const formatLogPayload = (payload: string) => {
+  try {
+    return JSON.stringify(JSON.parse(payload), null, 2)
+  } catch {
+    return payload
+  }
 }
 
 export function TrafficTab() {
@@ -124,14 +133,19 @@ export function TrafficTab() {
                       <TableCell colSpan={5} className="p-0">
                         <motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: 'auto', opacity: 1 }} exit={{ height: 0, opacity: 0 }}>
                           <div className="space-y-4 p-4 md:p-6 md:pl-14">
+                            {log.response && (
+                              <div>
+                                <p className="text-[9px] font-black uppercase tracking-widest text-muted-foreground mb-2 flex items-center gap-2"><FileJson className="w-3 h-3" /> Response</p>
+                                <pre className="whitespace-pre-wrap wrap-anywhere bg-secondary/40 p-4 rounded-xl text-xs font-mono text-foreground">
+                                  {formatLogPayload(log.response)}
+                                </pre>
+                              </div>
+                            )}
                             {log.query && (
                               <div>
                                 <p className="text-[9px] font-black uppercase tracking-widest text-muted-foreground mb-2 flex items-center gap-2"><Search className="w-3 h-3" /> Query Params</p>
                                 <pre className="whitespace-pre-wrap wrap-anywhere bg-secondary/40 p-4 rounded-xl text-xs font-mono text-foreground">
-                                  {(() => {
-                                    try { return JSON.stringify(JSON.parse(log.query), null, 2); }
-                                    catch(e) { return log.query; }
-                                  })()}
+                                  {formatLogPayload(log.query)}
                                 </pre>
                               </div>
                             )}
@@ -139,14 +153,11 @@ export function TrafficTab() {
                               <div>
                                 <p className="text-[9px] font-black uppercase tracking-widest text-muted-foreground mb-2 flex items-center gap-2"><Code className="w-3 h-3" /> Payload (Body)</p>
                                 <pre className="whitespace-pre-wrap wrap-anywhere bg-secondary/40 p-4 rounded-xl text-xs font-mono text-foreground">
-                                  {(() => {
-                                    try { return JSON.stringify(JSON.parse(log.body), null, 2); }
-                                    catch(e) { return log.body; }
-                                  })()}
+                                  {formatLogPayload(log.body)}
                                 </pre>
                               </div>
                             )}
-                            {!log.query && !log.body && <p className="text-xs text-muted-foreground italic">No extra payload found for this request.</p>}
+                            {!log.response && !log.query && !log.body && <p className="text-xs text-muted-foreground italic">No extra payload found for this request.</p>}
                           </div>
                         </motion.div>
                       </TableCell>
