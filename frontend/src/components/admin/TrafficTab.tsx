@@ -35,6 +35,26 @@ const formatLogPayload = (payload: string) => {
   }
 }
 
+function getOriginalMemeImage(response: string) {
+  try {
+    const image = JSON.parse(response)?.body?.data?.result?.image
+    if (typeof image !== 'string') return null
+
+    const path = new URL(image, 'http://localhost').pathname
+    const encoded = /^\/api\/v2\/memes\/image-proxy\/([A-Za-z0-9_-]+)\/meme\.jpg$/.exec(path)?.[1]
+    if (!encoded) return null
+
+    const base64 = encoded.replace(/-/g, '+').replace(/_/g, '/')
+    const bytes = Uint8Array.from(atob(base64), character => character.charCodeAt(0))
+    const original = new URL(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
+    if (!['http:', 'https:'].includes(original.protocol) || original.username || original.password) return null
+
+    return original.href
+  } catch {
+    return null
+  }
+}
+
 export function TrafficTab() {
   const queryClient = useQueryClient()
   const [expandedRows, setExpandedRows] = useState<Record<string, boolean>>({})
@@ -75,6 +95,7 @@ export function TrafficTab() {
         <TableBody>
           {logs?.map((log: any) => {
             const isExpanded = expandedRows[`t-${log.id}`] ?? false
+            const originalImage = isExpanded && log.response ? getOriginalMemeImage(log.response) : null
             return (
               <Fragment key={log.id}>
                 <TableRow onClick={() => toggleRow(log.id)} className={`border-border hover:bg-secondary/30 cursor-pointer ${isExpanded ? 'bg-secondary/20' : ''}`}>
@@ -136,6 +157,19 @@ export function TrafficTab() {
                             {log.response && (
                               <div>
                                 <p className="text-[9px] font-black uppercase tracking-widest text-muted-foreground mb-2 flex items-center gap-2"><FileJson className="w-3 h-3" /> Response</p>
+                                {originalImage && (
+                                  <div className="mb-3 whitespace-normal text-xs">
+                                    <p className="mb-1 text-muted-foreground">Original image</p>
+                                    <a
+                                      className="wrap-anywhere font-mono text-primary underline underline-offset-2"
+                                      href={originalImage}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                    >
+                                      {originalImage}
+                                    </a>
+                                  </div>
+                                )}
                                 <pre className="whitespace-pre-wrap wrap-anywhere bg-secondary/40 p-4 rounded-xl text-xs font-mono text-foreground">
                                   {formatLogPayload(log.response)}
                                 </pre>
