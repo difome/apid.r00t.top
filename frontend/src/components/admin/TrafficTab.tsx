@@ -53,40 +53,59 @@ export function TrafficTab() {
       <div className="border-b border-border px-5 py-4">
         <h2 className="text-base font-semibold tracking-tight">Request inspector</h2>
       </div>
-      <Table>
+      <Table className="table-fixed">
         <TableHeader className="bg-secondary/30">
           <TableRow className="border-border hover:bg-transparent">
-            <TableHead className="w-[40px]"></TableHead>
-            <TableHead className="w-[150px] font-bold text-xs uppercase tracking-wider">Client</TableHead>
-            <TableHead className="w-[100px] font-bold text-xs uppercase tracking-wider">Geo</TableHead>
-            <TableHead className="font-bold text-xs uppercase tracking-wider">Method & Path</TableHead>
-            <TableHead className="text-right font-bold text-xs uppercase tracking-wider">Action</TableHead>
+            <TableHead scope="col" className="w-10"><span className="sr-only">Details</span></TableHead>
+            <TableHead scope="col" className="hidden w-40 font-bold text-xs uppercase tracking-wider md:table-cell">Client</TableHead>
+            <TableHead scope="col" className="hidden w-20 font-bold text-xs uppercase tracking-wider md:table-cell">Geo</TableHead>
+            <TableHead scope="col" className="whitespace-normal font-bold text-xs uppercase tracking-wider">Method & Path</TableHead>
+            <TableHead scope="col" className="w-14 text-right font-bold text-xs uppercase tracking-wider">Action</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
           {logs?.map((log: any) => {
-            const isExpanded = expandedRows[`t-${log.id}`]
+            const isExpanded = expandedRows[`t-${log.id}`] ?? false
             return (
               <Fragment key={log.id}>
                 <TableRow onClick={() => toggleRow(log.id)} className={`border-border hover:bg-secondary/30 cursor-pointer ${isExpanded ? 'bg-secondary/20' : ''}`}>
-                  <TableCell><motion.div animate={{ rotate: isExpanded ? 180 : 0 }}><ChevronDown className="w-4 h-4 text-muted-foreground" /></motion.div></TableCell>
-                  <TableCell>
+                  <TableCell className="p-1">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      aria-label="Request details"
+                      aria-expanded={isExpanded}
+                      onClick={(event) => { event.stopPropagation(); toggleRow(log.id) }}
+                    >
+                      <ChevronDown className={`size-4 text-muted-foreground transition-transform ${isExpanded ? 'rotate-180' : ''}`} />
+                    </Button>
+                  </TableCell>
+                  <TableCell className="hidden whitespace-normal md:table-cell">
                     <div className="flex flex-col">
-                      <span className="font-mono text-xs font-bold">{log.ip}</span>
+                      <span className="wrap-anywhere font-mono text-xs font-bold">{log.ip}</span>
                       <span className="text-[9px] text-muted-foreground truncate max-w-[120px]">{log.userAgent}</span>
                     </div>
                   </TableCell>
-                  <TableCell>
+                  <TableCell className="hidden md:table-cell">
                     <div className="flex items-center gap-2">
                       <span className="text-lg">{getCountryFlag(log.country)}</span>
                       <span className="text-[10px] font-bold text-muted-foreground uppercase">{log.country || '??'}</span>
                     </div>
                   </TableCell>
-                  <TableCell>
-                    <div className="flex items-center gap-2">
+                  <TableCell className="whitespace-normal">
+                    <div className="flex items-start gap-2">
                       <Badge variant="outline" className="px-1.5 h-4 text-[8px] font-semibold bg-secondary">{log.method}</Badge>
-                      <span className="text-xs font-mono text-primary/80 truncate max-w-[200px]">{log.path}</span>
+                      <code
+                        className="min-w-0 cursor-text select-text wrap-anywhere font-mono text-xs leading-relaxed text-foreground"
+                        onClick={(event) => event.stopPropagation()}
+                      >
+                        {log.path}
+                      </code>
                     </div>
+                    <p className="mt-1 wrap-anywhere text-xs text-muted-foreground md:hidden">
+                      {log.ip} · {log.country || '??'}
+                    </p>
                   </TableCell>
                   <TableCell className="text-right">
                     <Button 
@@ -104,11 +123,11 @@ export function TrafficTab() {
                     <TableRow className="hover:bg-transparent border-border bg-secondary/20">
                       <TableCell colSpan={5} className="p-0">
                         <motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: 'auto', opacity: 1 }} exit={{ height: 0, opacity: 0 }}>
-                          <div className="p-6 pl-14 space-y-4">
+                          <div className="space-y-4 p-4 md:p-6 md:pl-14">
                             {log.query && (
                               <div>
                                 <p className="text-[9px] font-black uppercase tracking-widest text-muted-foreground mb-2 flex items-center gap-2"><Search className="w-3 h-3" /> Query Params</p>
-                                <pre className="bg-secondary/40 p-4 rounded-xl text-[10px] font-mono text-foreground overflow-x-auto">
+                                <pre className="whitespace-pre-wrap wrap-anywhere bg-secondary/40 p-4 rounded-xl text-xs font-mono text-foreground">
                                   {(() => {
                                     try { return JSON.stringify(JSON.parse(log.query), null, 2); }
                                     catch(e) { return log.query; }
@@ -119,7 +138,7 @@ export function TrafficTab() {
                             {log.body && (
                               <div>
                                 <p className="text-[9px] font-black uppercase tracking-widest text-muted-foreground mb-2 flex items-center gap-2"><Code className="w-3 h-3" /> Payload (Body)</p>
-                                <pre className="bg-secondary/40 p-4 rounded-xl text-[10px] font-mono text-foreground overflow-x-auto">
+                                <pre className="whitespace-pre-wrap wrap-anywhere bg-secondary/40 p-4 rounded-xl text-xs font-mono text-foreground">
                                   {(() => {
                                     try { return JSON.stringify(JSON.parse(log.body), null, 2); }
                                     catch(e) { return log.body; }
