@@ -1,43 +1,49 @@
+import type { Rate } from "@/generated/prisma/client";
 import { CreateCurrencyDto } from "./dto/create-currency.dto";
 import { prisma } from "@/lib/prisma";
 
 export class CurrencyService {
     async getAllCurrencies() {
         const now = new Date();
-        const currencies = await prisma.currency.findMany({
-            where: { enabled: true },
-            orderBy: { order: 'asc' },
-            include: {
-                rates: {
-                    where: {
-                        createdAt: { lte: now }
-                    },
-                    orderBy: { createdAt: 'desc' },
-                    take: 1
-                }
-            }
-        });
-
         const yesterday = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+        const [currencies, snapshots] = await prisma.$transaction([
+            prisma.currency.findMany({ where: { enabled: true }, orderBy: { order: 'asc' } }),
+            prisma.$queryRaw<(Rate & { previousPrice: Rate['price'] | null })[]>`
+                SELECT current_rate.*, (
+                    SELECT previous_rate.price
+                    FROM Rate AS previous_rate
+                    WHERE previous_rate.currencyKey = currency.\`key\`
+                      AND previous_rate.createdAt <= ${yesterday}
+                    ORDER BY previous_rate.createdAt DESC
+                    LIMIT 1
+                ) AS previousPrice
+                FROM Currency AS currency
+                JOIN Rate AS current_rate ON current_rate.id = (
+                    SELECT rate.id
+                    FROM Rate AS rate
+                    WHERE rate.currencyKey = currency.\`key\`
+                      AND rate.createdAt <= ${now}
+                    ORDER BY rate.createdAt DESC
+                    LIMIT 1
+                )
+                WHERE currency.enabled = TRUE
+            `,
+        ], { isolationLevel: 'RepeatableRead' });
+        const snapshotsByKey = new Map(snapshots.map(({ previousPrice, ...rate }) => [
+            rate.currencyKey, { rate, previousPrice },
+        ]));
 
-        return Promise.all(currencies.map(async (c) => {
-            const rate24h = await prisma.rate.findFirst({
-                where: { 
-                    currencyKey: c.key,
-                    createdAt: { lte: yesterday } 
-                },
-                orderBy: { createdAt: 'desc' }
-            });
-
-            const currentRate = c.rates[0];
+        return currencies.map(c => {
+            const snapshot = snapshotsByKey.get(c.key);
+            const currentRate = snapshot?.rate;
             const currentPrice = currentRate ? Number(currentRate.price) : 0;
-            const oldPrice = rate24h ? Number(rate24h.price) : currentPrice;
-
+            const oldPrice = snapshot?.previousPrice == null ? currentPrice : Number(snapshot.previousPrice);
             const diff = currentPrice - oldPrice;
             const percent = oldPrice !== 0 ? (diff / oldPrice) * 100 : 0;
 
             return {
                 ...c,
+                rates: currentRate ? [currentRate] : [],
                 latestRate: currentRate,
                 stats24h: {
                     oldPrice,
@@ -46,7 +52,7 @@ export class CurrencyService {
                     direction: diff > 0 ? 'up' : diff < 0 ? 'down' : 'stable'
                 }
             };
-        }));
+        });
     }
 
     async getHistory(key: string, days: number = 30, year?: number) {

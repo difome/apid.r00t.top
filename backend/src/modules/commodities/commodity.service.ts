@@ -1,3 +1,4 @@
+import { Prisma, type CommodityRate } from "@/generated/prisma/client"
 import { prisma } from "@/lib/prisma"
 import { CommodityInvestingProvider } from "./providers/investing.provider"
 import type { CreateCommodityInput, UpdateCommodityInput } from "./commodity.schema"
@@ -17,44 +18,49 @@ export class CommodityService {
      */
     async getAllCommodities(category?: string) {
         const now = new Date()
-        const whereClause: any = { enabled: true }
-        if (category) {
-            whereClause.category = category
-        }
-        const commodities = await prisma.commodity.findMany({
-            where: whereClause,
-            orderBy: { order: 'asc' },
-            include: {
-                rates: {
-                    where: {
-                        createdAt: { lte: now }
-                    },
-                    orderBy: { createdAt: 'desc' },
-                    take: 1
-                }
-            }
-        })
-
         const yesterday = new Date(now.getTime() - 24 * 60 * 60 * 1000)
+        const [commodities, snapshots] = await prisma.$transaction([
+            prisma.commodity.findMany({
+                where: { enabled: true, category: category || undefined },
+                orderBy: { order: 'asc' },
+            }),
+            prisma.$queryRaw<(CommodityRate & { previousPrice: CommodityRate['price'] | null })[]>`
+                SELECT current_rate.*, (
+                    SELECT previous_rate.price
+                    FROM CommodityRate AS previous_rate
+                    WHERE previous_rate.commodityId = commodity.id
+                      AND previous_rate.createdAt <= ${yesterday}
+                    ORDER BY previous_rate.createdAt DESC
+                    LIMIT 1
+                ) AS previousPrice
+                FROM Commodity AS commodity
+                JOIN CommodityRate AS current_rate ON current_rate.id = (
+                    SELECT rate.id
+                    FROM CommodityRate AS rate
+                    WHERE rate.commodityId = commodity.id
+                      AND rate.createdAt <= ${now}
+                    ORDER BY rate.createdAt DESC
+                    LIMIT 1
+                )
+                WHERE commodity.enabled = TRUE
+                ${category ? Prisma.sql`AND commodity.category = ${category}` : Prisma.empty}
+            `,
+        ], { isolationLevel: 'RepeatableRead' })
+        const snapshotsById = new Map(snapshots.map(({ previousPrice, ...rate }) => [
+            rate.commodityId, { rate, previousPrice },
+        ]))
 
-        return Promise.all(commodities.map(async (c) => {
-            const rate24h = await prisma.commodityRate.findFirst({
-                where: {
-                    commodityId: c.id,
-                    createdAt: { lte: yesterday }
-                },
-                orderBy: { createdAt: 'desc' }
-            })
-
-            const currentRate = c.rates[0]
+        return commodities.map(c => {
+            const snapshot = snapshotsById.get(c.id)
+            const currentRate = snapshot?.rate
             const currentPrice = currentRate ? Number(currentRate.price) : 0
-            const oldPrice = rate24h ? Number(rate24h.price) : currentPrice
-
+            const oldPrice = snapshot?.previousPrice == null ? currentPrice : Number(snapshot.previousPrice)
             const diff = currentPrice - oldPrice
             const percent = oldPrice !== 0 ? (diff / oldPrice) * 100 : 0
 
             return {
                 ...c,
+                rates: currentRate ? [currentRate] : [],
                 latestRate: currentRate,
                 stats24h: {
                     oldPrice,
@@ -63,7 +69,7 @@ export class CommodityService {
                     direction: diff > 0 ? 'up' : diff < 0 ? 'down' : 'stable'
                 }
             }
-        }))
+        })
     }
 
     /**
