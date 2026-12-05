@@ -67,7 +67,9 @@ export function CommodityMarketPage({ useData, title, subtitle, documentTitle }:
   const { data, isLoading, isError, error } = useData()
   const { i18n } = useTranslation()
   const lang = i18n.language === 'ru' ? 'ru' : 'uk'
-  const [selectedKey, setSelectedKey] = useState<string | null>(null)
+  const [selectedKey, setSelectedKey] = useState<string | null>(() =>
+    typeof window === 'undefined' ? null : new URLSearchParams(window.location.search).get('currency')
+  )
 
   useEffect(() => {
     document.title = `${documentTitle} | Apid`

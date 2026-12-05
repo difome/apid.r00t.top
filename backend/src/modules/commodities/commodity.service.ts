@@ -1,3 +1,6 @@
+import { dailyHistory, type HistoryDateRange } from '../rates/history-range'
+import { formatLegacyRateDate } from '@/modules/rates/rates.schema'
+import { acceptedRateFields, quoteMetadata, serializeQuotePrices, storedPriceSelect, storedQuotePrices, symbolsWithInvalidHistory } from './quote-prices'
 import { Prisma, type CommodityRate } from "@/generated/prisma/client"
 import { prisma } from "@/lib/prisma"
 import { CommodityInvestingProvider } from "./providers/investing.provider"
@@ -29,6 +32,8 @@ export class CommodityService {
                     SELECT previous_rate.price
                     FROM CommodityRate AS previous_rate
                     WHERE previous_rate.commodityId = commodity.id
+                      AND previous_rate.dataIssue IS NULL
+                      AND (commodity.symbol NOT IN (${Prisma.join(symbolsWithInvalidHistory)}) OR previous_rate.usdPerQuoteUnit IS NOT NULL)
                       AND previous_rate.createdAt <= ${yesterday}
                     ORDER BY previous_rate.createdAt DESC
                     LIMIT 1
@@ -38,6 +43,8 @@ export class CommodityService {
                     SELECT rate.id
                     FROM CommodityRate AS rate
                     WHERE rate.commodityId = commodity.id
+                      AND rate.dataIssue IS NULL
+                      AND (commodity.symbol NOT IN (${Prisma.join(symbolsWithInvalidHistory)}) OR rate.usdPerQuoteUnit IS NOT NULL)
                       AND rate.createdAt <= ${now}
                     ORDER BY rate.createdAt DESC
                     LIMIT 1
@@ -60,6 +67,7 @@ export class CommodityService {
 
             return {
                 ...c,
+                ...serializeQuotePrices(c.symbol, currentRate),
                 rates: currentRate ? [currentRate] : [],
                 latestRate: currentRate,
                 stats24h: {
@@ -94,8 +102,10 @@ export class CommodityService {
      * Get legacy-style rates (like currency service)
      */
     async getLegacyRates(forceRefresh: boolean = false) {
-        const commodities = await this.getAllCommodities()
+        return this.formatLegacyRates(await this.getAllCommodities(), forceRefresh)
+    }
 
+    formatLegacyRates(commodities: Awaited<ReturnType<CommodityService['getAllCommodities']>>, forceRefresh = false) {
         const ratesData: Record<string, any> = {}
         let latestDate: Date | null = null
 
@@ -110,6 +120,8 @@ export class CommodityService {
                     direction: c.stats24h.direction
                 },
                 unit: c.unit,
+                quoteDenomination: c.quoteDenomination,
+                ...serializeQuotePrices(c.symbol, c.latestRate),
                 category: c.category,
                 name: c.name,
                 nameRu: c.nameRu,
@@ -121,12 +133,7 @@ export class CommodityService {
             }
         }
 
-        const formattedDate = latestDate
-            ? new Intl.DateTimeFormat('ru-RU', {
-                day: '2-digit', month: '2-digit', year: 'numeric',
-                hour: '2-digit', minute: '2-digit', second: '2-digit'
-              }).format(latestDate).replace(',', '')
-            : 'N/A'
+        const formattedDate = formatLegacyRateDate(latestDate)
 
         return {
             success: true,
@@ -157,6 +164,7 @@ export class CommodityService {
                 nameUa: c.nameUa,
                 category: c.category,
                 unit: c.unit,
+                quoteDenomination: c.quoteDenomination,
                 exchange: c.exchange,
             }
         }
@@ -170,7 +178,7 @@ export class CommodityService {
     /**
      * Get history for a commodity by symbol
      */
-    async getHistory(symbol: string, days: number = 30, year?: number) {
+    async getHistory(symbol: string, days: number = 30, year?: number, includePrices = false, range?: HistoryDateRange) {
         const commodity = await prisma.commodity.findUnique({
             where: { symbol }
         })
@@ -178,10 +186,14 @@ export class CommodityService {
             throw new Error('Commodity not found: ' + symbol)
         }
 
+        const accepted = { commodityId: commodity.id, ...acceptedRateFields(symbol) }
         let dateStart = new Date()
         let dateEnd = new Date()
 
-        if (year) {
+        if (range) {
+            dateStart = range.start
+            dateEnd = range.end
+        } else if (year) {
             dateStart = new Date(Date.UTC(year, 0, 1, 0, 0, 0, 0))
             dateEnd = new Date(Date.UTC(year, 11, 31, 23, 59, 59, 999))
             
@@ -191,7 +203,7 @@ export class CommodityService {
             }
         } else if (days >= 7300) {
             const earliestRecord = await prisma.commodityRate.findFirst({
-                where: { commodityId: commodity.id },
+                where: accepted,
                 orderBy: { createdAt: 'asc' },
                 select: { createdAt: true }
             })
@@ -202,7 +214,7 @@ export class CommodityService {
             }
         } else {
             const latestRate = await prisma.commodityRate.findFirst({
-                where: { commodityId: commodity.id },
+                where: accepted,
                 orderBy: { createdAt: 'desc' },
                 select: { createdAt: true }
             })
@@ -213,56 +225,47 @@ export class CommodityService {
             dateStart.setDate(dateStart.getDate() - days)
         }
 
+        const priceSelect = { price: true, ...(includePrices ? storedPriceSelect : {}) } as const
         const rates = await prisma.commodityRate.findMany({
             where: {
-                commodityId: commodity.id,
+                ...accepted,
                 createdAt: {
                     gte: dateStart,
                     lte: dateEnd
                 }
             },
             orderBy: { createdAt: 'asc' },
-            select: { price: true, createdAt: true }
+            select: { ...priceSelect, createdAt: true }
         })
-        // Remove early return that bypassed grouping logic
+        const historyValue = (rate: (typeof rates)[number]) => ({
+            price: Number(rate.price),
+            ...(includePrices ? serializeQuotePrices(symbol, rate) : {}),
+        })
+        if (range) return dailyHistory(rates).map(rate => ({ createdAt: rate.createdAt, ...historyValue(rate) }))
+        if (rates.length === 0) return []
 
-        let lastKnownPrice = 0
+        dateEnd = rates[rates.length - 1].createdAt
+
         const initialRate = await prisma.commodityRate.findFirst({
             where: {
-                commodityId: commodity.id,
+                ...accepted,
                 createdAt: { lt: dateStart }
             },
             orderBy: { createdAt: 'desc' },
-            select: { price: true }
+            select: { ...priceSelect, createdAt: true }
         })
-        if (initialRate) {
-            lastKnownPrice = Number(initialRate.price)
-        } else if (rates.length > 0) {
-            lastKnownPrice = Number(rates[0].price)
-        }
+        let lastKnown = initialRate ? historyValue(initialRate) : undefined
 
         if (days === 1 && !year) {
-            if (rates.length < 2) {
-                const initialPrice = lastKnownPrice || 0
-                return [
-                    { createdAt: dateStart, price: initialPrice },
-                    { createdAt: new Date(), price: rates[0] ? Number(rates[0].price) : initialPrice }
-                ]
-            }
-            return rates.map(r => ({
-                createdAt: r.createdAt,
-                price: Number(r.price)
-            }))
+            return rates.map(rate => ({ createdAt: rate.createdAt, ...historyValue(rate) }))
         }
 
-        // Group by day
-        const dailyMap = new Map<string, number>()
-        rates.forEach(r => {
-            const dateStr = r.createdAt.toISOString().split('T')[0]
-            dailyMap.set(dateStr, Number(r.price))
-        })
+        const dailyMap = new Map<string, ReturnType<typeof historyValue>>()
+        for (const rate of rates) {
+            dailyMap.set(rate.createdAt.toISOString().split('T')[0], historyValue(rate))
+        }
 
-        const result: { createdAt: Date, price: number }[] = []
+        const result: ({ createdAt: Date } & ReturnType<typeof historyValue>)[] = []
         const diffTime = Math.abs(dateEnd.getTime() - dateStart.getTime())
         const totalDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24))
         const maxPoints = 200
@@ -273,30 +276,29 @@ export class CommodityService {
             date.setDate(date.getDate() - i)
             const dateStr = date.toISOString().split('T')[0]
             
-            let currentPrice = lastKnownPrice
+            let current = lastKnown
             for (let j = 0; j < step; j++) {
                 const checkDate = new Date(date)
                 checkDate.setDate(checkDate.getDate() - j)
                 const checkStr = checkDate.toISOString().split('T')[0]
                 if (dailyMap.has(checkStr)) {
-                    currentPrice = dailyMap.get(checkStr)!
-                    lastKnownPrice = currentPrice
+                    current = dailyMap.get(checkStr)!
+                    lastKnown = current
                     break
                 }
             }
             
-            result.push({
-                createdAt: new Date(dateStr),
-                price: currentPrice
-            })
+            if (current) {
+                result.push({ createdAt: new Date(dateStr), ...current })
+            }
         }
 
         const lastDateStr = dateEnd.toISOString().split('T')[0]
-        const lastPrice = dailyMap.has(lastDateStr) ? dailyMap.get(lastDateStr)! : lastKnownPrice
-        if (result.length > 0 && result[result.length - 1].createdAt.toISOString().split('T')[0] !== lastDateStr) {
+        const last = dailyMap.get(lastDateStr) ?? lastKnown
+        if (last && result.at(-1)?.createdAt.toISOString().split('T')[0] !== lastDateStr) {
             result.push({
                 createdAt: new Date(lastDateStr),
-                price: lastPrice
+                ...last
             })
         }
 
@@ -317,7 +319,8 @@ export class CommodityService {
         const result = await prisma.$queryRaw<any[]>`
             SELECT DISTINCT YEAR(createdAt) as year 
             FROM CommodityRate 
-            WHERE commodityId = ${commodity.id} 
+            WHERE commodityId = ${commodity.id} AND dataIssue IS NULL
+            ${symbolsWithInvalidHistory.includes(symbol) ? Prisma.sql`AND usdPerQuoteUnit IS NOT NULL` : Prisma.empty}
             ORDER BY year ASC
         `
         
@@ -325,10 +328,6 @@ export class CommodityService {
             .map(r => r.year ? Number(r.year) : null)
             .filter((y): y is number => y !== null)
             
-        if (years.length === 0) {
-            return [new Date().getFullYear()]
-        }
-        
         return years
     }
 
@@ -353,6 +352,7 @@ export class CommodityService {
                 unit: data.unit,
                 exchange: data.exchange || null,
                 source: data.source,
+                ...quoteMetadata(data.symbol, data.source),
                 params: data.params as any || null,
                 order: data.order ?? 0,
                 enabled: data.enabled ?? true,
@@ -427,7 +427,7 @@ export class CommodityService {
             try {
                 // Find last known price to determine direction
                 const lastRate = await prisma.commodityRate.findFirst({
-                    where: { commodityId: commodity.id },
+                    where: { commodityId: commodity.id, ...acceptedRateFields(commodity.symbol) },
                     orderBy: { createdAt: "desc" }
                 })
                 const oldPrice = lastRate ? Number(lastRate.price) : null
@@ -443,6 +443,7 @@ export class CommodityService {
                     data: {
                         commodityId: commodity.id,
                         price: newPrice,
+                        ...storedQuotePrices(commodity.symbol, 'investing', newPrice),
                         change24h: priceData.change24h,
                         changePercent24h: priceData.changePercent24h,
                         high24h: priceData.high24h,
@@ -490,6 +491,7 @@ export class CommodityService {
             data: {
                 commodityId: commodity.id,
                 price: priceData.price,
+                ...storedQuotePrices(commodity.symbol, 'investing', priceData.price),
                 change24h: priceData.change24h,
                 changePercent24h: priceData.changePercent24h,
                 high24h: priceData.high24h,

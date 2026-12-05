@@ -11,6 +11,8 @@
     "seed:history": "tsx prisma/seed_all_history.ts",
     "seed:commodities": "tsx src/modules/commodities/metalcharts-seeder.ts",
     "seed:commodities-history": "tsx src/modules/commodities/metalcharts-history.ts",
+    "audit:commodity-history": "tsx scripts/audit-commodity-history.ts",
+    "backfill:commodity-prices": "tsx scripts/backfill-commodity-prices.ts",
     "seed:investing-history": "tsx scripts/seed-investing-history.ts",
     "full": "npx concurrently \"yarn dev\" \"cd ../frontend && yarn dev\"",
     "docker:start": "yarn prisma db push && yarn seed && yarn seed:history && yarn start"

@@ -1,0 +1,2 @@
+ALTER TABLE `Commodity`
+    MODIFY COLUMN `quoteDenomination` ENUM('USD', 'USD_CENT', 'CAD') NULL, ALGORITHM=INPLACE, LOCK=NONE;

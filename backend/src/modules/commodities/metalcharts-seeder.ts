@@ -1,3 +1,5 @@
+import { quoteMetadata, quoteSourceUnit, storedQuotePrices } from './quote-prices'
+import { quoteFxForWrite } from './quote-fx'
 import { chromium } from 'playwright';
 import fs from 'fs';
 import path from 'path';
@@ -168,27 +170,33 @@ async function processData(auth: any, url: string, category: string) {
                     nameRu: t.ru,
                     nameUa: t.uk,
                     category: category,
-                    unit: 'oz',
+                    unit: quoteSourceUnit(sym) ?? 'oz',
                     source: 'metalcharts',
+                        ...quoteMetadata(sym, 'metalcharts'),
                     enabled: true,
                     order: 0
                 },
                 update: {
                     name: t.en,
+                        unit: quoteSourceUnit(sym),
                     nameRu: t.ru,
                     nameUa: t.uk,
                     category: category,
-                    source: 'metalcharts'
+                    source: 'metalcharts',
+                        ...quoteMetadata(sym, 'metalcharts'),
                 }
             });
 
             if (c) {
+                const fx = await quoteFxForWrite(sym)
+                const createdAt = new Date()
                 await prisma.commodityRate.create({
                     data: {
                         commodityId: c.id,
                         price,
+                            ...storedQuotePrices(sym, 'metalcharts', price, createdAt, fx),
                         changePercent24h,
-                        createdAt: new Date()
+                        createdAt
                     }
                 });
                 console.log(`Saved ${category} ${sym}: ${price}`);

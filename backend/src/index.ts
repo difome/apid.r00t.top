@@ -20,6 +20,7 @@ import cronPlugin from '@/plugins/cron'
 import swaggerPlugin from '@/plugins/swagger'
 
 import { currencyRouter } from '@/modules/currency/currency.router'
+import { marketRatesRouter } from '@/modules/rates/rates.router'
 import { adminRouter } from '@/modules/admin/admin.router'
 import { holidaysRouter } from '@/modules/holidays/holidays.router'
 import { moviesRouter } from '@/modules/movies/movies.router'
@@ -53,6 +54,7 @@ fastify.addContentTypeParser('text/plain', { parseAs: 'string' }, (req, body, do
     done(null, body)
 })
 
+await fastify.register(marketRatesRouter, { prefix: '/api/v2' })
 await fastify.register(currencyRouter, { prefix: '/api/v2/currency' })
 await fastify.register(adminRouter, { prefix: '/api/v2/admin' })
 await fastify.register(holidaysRouter, { prefix: '/api/v2/holidays' })

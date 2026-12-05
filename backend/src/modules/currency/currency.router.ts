@@ -2,6 +2,7 @@ import { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { CreateCurrencySchema } from './dto/create-currency.dto';
 import { ConvertSchema } from './currency.schema';
+import { historyDateFields, historyDateRange, validHistoryDateRange } from '../rates/history-range';
 
 const rateExample = {
     rate: 64045.965,
@@ -197,6 +198,7 @@ export const currencyRouter: FastifyPluginAsyncZod = async (fastify) => {
                 key: z.string().default('usd_rub').describe('Ключ валютной пары (например: usd_rub, btc_to_usd)')
             }),
             querystring: z.object({
+                ...historyDateFields,
                 days: z.string().optional().default('30').describe('Период выборки (в днях), например 7, 30, 90, 365, max').transform(v => {
                     if (!v) return 30;
                     const clean = v.toLowerCase().trim();
@@ -209,7 +211,7 @@ export const currencyRouter: FastifyPluginAsyncZod = async (fastify) => {
                     return isNaN(parsed) ? 30 : parsed;
                 }),
                 year: z.string().optional().describe('Конкретный год для выборки (например 2024). Игнорирует параметр days').transform(v => v ? parseInt(v) : undefined)
-            }),
+            }).refine(validHistoryDateRange, { message: 'Укажите обе даты и проверьте их порядок' }),
             response: {
                 200: z.object({
                     success: z.boolean(),
@@ -222,8 +224,8 @@ export const currencyRouter: FastifyPluginAsyncZod = async (fastify) => {
         }
     }, async (req, reply) => {
         const { key } = req.params as any;
-        const { days, year } = req.query as any;
-        const history = await fastify.currencyService.getHistory(key, days, year);
+        const { days, year, startDate, endDate } = req.query;
+        const history = await fastify.currencyService.getHistory(key, days, year, historyDateRange(startDate, endDate));
         return { success: true, data: history };
     });
 

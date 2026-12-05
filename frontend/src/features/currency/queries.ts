@@ -1,6 +1,6 @@
 import { queryOptions, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '@/lib/api'
-import { fetchCurrencies, fetchHistory, fetchAvailableYears } from './api'
+import { fetchCurrencies, fetchHistory, fetchAvailableYears, fetchSparklines } from './api'
 import type { CurrencyMeta } from './types'
 import { useMemo, useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -140,7 +140,16 @@ export function useCurrencyHistory(
   return useQuery({
     queryKey: ['history', key, days, year, startDate, endDate, basePath],
     queryFn: () => fetchHistory(key!, days, year, startDate, endDate, basePath),
-    enabled: !!key,
+    enabled: !!key && (days !== 0 || Boolean(year || (startDate && endDate && startDate <= endDate))),
+  })
+}
+
+export function useMarketSparklines(kind: 'currency' | 'commodities', keys: string[], days: number) {
+  return useQuery({
+    queryKey: ['market-sparklines', kind, days, keys],
+    queryFn: ({ signal }) => fetchSparklines(kind, keys, days, signal),
+    enabled: keys.length > 0,
+    staleTime: 60_000,
   })
 }
 

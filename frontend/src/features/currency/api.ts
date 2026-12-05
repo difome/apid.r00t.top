@@ -1,6 +1,6 @@
 import { api } from '@/lib/api'
 import type { ApiResponse } from './types'
-import type { HistoryResponse, ListResponse } from '@/types/market'
+import type { HistoryPoint, HistoryResponse, ListResponse } from '@/types/market'
 
 export const fetchCurrencies = async () => {
   const { data } = await api.get<ApiResponse>('/currency/rates/list')
@@ -15,20 +15,14 @@ export const fetchHistory = async (
   endDate?: string,
   basePath: string = '/currency'
 ) => {
-  let url = `${basePath}/rates/${encodeURIComponent(key)}/history`
-  if (startDate && endDate) {
-    url += `?startDate=${startDate}&endDate=${endDate}`
-  } else if (year) {
-    url += `?year=${year}`
-  } else {
-    url += `?days=${days}`
-  }
-  const { data } = await api.get<HistoryResponse>(url)
+  const range = startDate && endDate ? { startDate, endDate } : year ? { year } : { days }
+  const params = { ...range, ...(basePath === '/commodities' ? { include: 'prices' } : {}) }
+  const { data } = await api.get<HistoryResponse>(`${basePath}/rates/${encodeURIComponent(key)}/history`, { params })
   return data
 }
 
 export const fetchAvailableYears = async (key: string, basePath: string = '/currency') => {
-  const { data } = await api.get<ListResponse<number>>(`${basePath}/rates/${key}/years`)
+  const { data } = await api.get<ListResponse<number>>(`${basePath}/rates/${encodeURIComponent(key)}/years`)
   return data
 }
 
@@ -45,4 +39,16 @@ export const convertCurrency = async (amount: number, from: string, to: string[]
 export const syncRates = async () => {
   const { data } = await api.post('/currency/rates/sync')
   return data
+}
+
+export async function fetchSparklines(kind: 'currency' | 'commodities', keys: string[], days: number, signal: AbortSignal) {
+  const batches = Array.from({ length: Math.ceil(keys.length / 60) }, (_, index) => keys.slice(index * 60, index * 60 + 60))
+  const responses = await Promise.all(batches.map(async batch => {
+    const { data } = await api.get<{ data: Record<string, HistoryPoint[]> }>('/market/sparklines', {
+      params: { kind, keys: batch.join(','), days },
+      signal,
+    })
+    return data.data
+  }))
+  return Object.assign({}, ...responses) as Record<string, HistoryPoint[]>
 }

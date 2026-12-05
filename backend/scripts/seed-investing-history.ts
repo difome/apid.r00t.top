@@ -1,3 +1,5 @@
+import { prisma } from '../src/lib/prisma'
+import { storedQuotePrices } from '../src/modules/commodities/quote-prices'
 /**
  * Сидер для получения исторических данных через investing.com API
  * для символов, которых нет в Yahoo Finance: NI, ZN, PB, SN, JBP, UXA, DL1
@@ -116,9 +118,6 @@ async function main() {
     ? [specificSymbol] 
     : Object.keys(INVESTING_PAIRS)
 
-  const { PrismaClient } = await import('@prisma/client')
-  const prisma = new PrismaClient()
-
   let totalNew = 0
 
   for (const sym of symbolsToProcess) {
@@ -168,6 +167,7 @@ async function main() {
         batch.push({
           commodityId: commodity.id,
           price: row.price,
+          ...storedQuotePrices(sym, 'investing', row.price, row.date),
           high24h: row.high,
           low24h: row.low,
           createdAt: row.date,

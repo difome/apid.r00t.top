@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { historyDateFields, validHistoryDateRange } from "../rates/history-range";
 
 export const CreateCommoditySchema = z.object({
     symbol: z.string().min(1).max(20),
@@ -29,6 +30,8 @@ export const UpdateCommoditySchema = z.object({
 });
 
 export const HistoryQuerySchema = z.object({
+    ...historyDateFields,
+    include: z.string().optional().describe('Добавить сохранённые форматы цены к точкам истории'),
     days: z.string().optional().default("30").describe('Количество дней для выборки (например: 7, 30, 90, 365, max)').transform(v => {
         if (!v) return 30;
         const clean = v.toLowerCase().trim();
@@ -42,7 +45,7 @@ export const HistoryQuerySchema = z.object({
         return isNaN(parsed) ? 30 : parsed;
     }),
     year: z.string().optional().describe('Конкретный год для выборки (например, 2024). Если передан, days игнорируется.').transform(v => v ? parseInt(v) : undefined),
-});
+}).refine(validHistoryDateRange, { message: 'Укажите обе даты и проверьте их порядок' });
 
 export const CommodityResponseSchema = z.object({
     symbol: z.string(),
@@ -59,7 +62,18 @@ export const CommodityResponseSchema = z.object({
     updatedAt: z.string(),
 });
 
-export const RateResponseSchema = z.object({
+export const FormattedQuotePriceSchema = z.object({
+    amount: z.string(),
+    currency: z.literal('USD'),
+    unit: z.string(),
+});
+
+export const FormattedQuotePricesSchema = z.object({
+    displayPrice: FormattedQuotePriceSchema.nullable(),
+    prices: z.array(FormattedQuotePriceSchema),
+});
+
+export const RateResponseSchema = FormattedQuotePricesSchema.partial().extend({
     price: z.number(),
     createdAt: z.date(),
 });

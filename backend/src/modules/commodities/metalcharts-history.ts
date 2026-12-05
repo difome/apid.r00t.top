@@ -1,3 +1,5 @@
+import { acceptedRateFields, storedQuotePrices } from './quote-prices'
+import { fetchQuoteFx } from './quote-fx'
 import { chromium } from 'playwright';
 import https from 'https';
 import fs from 'fs';
@@ -119,6 +121,10 @@ async function main() {
         where: { source: 'metalcharts' }
     });
 
+    const fx = commodities.some(c => c.symbol === 'RS1' || c.symbol === 'LC')
+        ? await fetchQuoteFx('2024-09-01')
+        : undefined;
+
     for (const c of commodities) {
         let res: any;
         try {
@@ -159,21 +165,25 @@ async function main() {
                 price = item.price || item.p || item.value || item.close || item.c;
             }
             if (!ts || price === undefined) return null;
+            const createdAt = new Date(ts);
             return {
                 commodityId: c.id,
                 price: Number(price),
-                createdAt: new Date(ts)
+                ...storedQuotePrices(c.symbol, 'metalcharts', Number(price), createdAt, fx),
+                createdAt
             };
-        }).filter(Boolean);
+        }).filter(rate => rate !== null);
 
         if (rates.length > 0) {
-            await prisma.commodityRate.deleteMany({ where: { commodityId: c.id } });
-            
-            const batchSize = 3000; // SQLite max variables is 32766. 3000*3 = 9000 variables
-            for (let i = 0; i < rates.length; i += batchSize) {
-                const batch = rates.slice(i, i + batchSize);
-                await prisma.commodityRate.createMany({ data: batch as any });
-            }
+            await prisma.$transaction(async transaction => {
+                await transaction.commodityRate.deleteMany({ where: { commodityId: c.id, ...acceptedRateFields(c.symbol) } });
+
+                const batchSize = 3000;
+                for (let i = 0; i < rates.length; i += batchSize) {
+                    const batch = rates.slice(i, i + batchSize).filter(rate => !rate.dataIssue);
+                    if (batch.length) await transaction.commodityRate.createMany({ data: batch });
+                }
+            }, { timeout: 60_000 });
             console.log(`✅ Successfully saved ${rates.length} rates for ${c.symbol}`);
         }
     }

@@ -18,21 +18,34 @@ export function formatDateForInput(date: Date) {
   return `${year}-${month}-${day}`
 }
 
-export function toChartPoints(points: HistoryPoint[], lang: string, isIntraday: boolean): ChartPoint[] {
+export function toChartPoints(
+  points: HistoryPoint[],
+  lang: string,
+  isIntraday: boolean,
+  unit?: string | null,
+): ChartPoint[] {
   const locale = getLocale(lang)
 
-  return points.map(point => {
+  if (unit === null) return []
+
+  return points.flatMap(point => {
+    const quote = point.displayPrice?.unit === unit
+      ? point.displayPrice
+      : point.prices?.find(price => price.unit === unit)
+    const price = Number(unit ? quote?.amount : point.price)
+    if (!Number.isFinite(price)) return []
+
     const dt = new Date(point.createdAt)
 
     return {
       uniqueId: point.createdAt,
       date: isIntraday
         ? dt.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' })
-        : dt.toLocaleDateString(locale, { day: 'numeric', month: 'short' }),
+        : dt.toLocaleDateString(locale, { timeZone: 'UTC', day: 'numeric', month: 'short' }),
       rawDate: isIntraday
         ? `${dt.toLocaleDateString(locale, { day: 'numeric', month: 'long', year: 'numeric' })} ${dt.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' })}`
-        : dt.toLocaleDateString(locale, { day: 'numeric', month: 'long', year: 'numeric' }),
-      price: Number(point.price),
+        : dt.toLocaleDateString(locale, { timeZone: 'UTC', day: 'numeric', month: 'long', year: 'numeric' }),
+      price,
     }
   })
 }

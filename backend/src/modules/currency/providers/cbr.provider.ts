@@ -15,6 +15,7 @@ export class CBRProvider implements ICurrencyProvider {
     async fetchRate(base: string, target: string): Promise<number> {
         if (!this.cache) {
             const response = await fetch(this.url, {
+                signal: AbortSignal.timeout(8_000),
                 headers: {
                     "User-Agent": DEFAULT_USER_AGENT
                 }

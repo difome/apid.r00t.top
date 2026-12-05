@@ -16,6 +16,7 @@ import {
 import type { MarketAsset } from '@/types/market'
 import { formatDateForInput, getChartStats, getLocale, toChartPoints } from '@/lib/history-chart'
 import { useMediaQuery } from '@/hooks/use-media-query'
+import { marketUnitLabel } from '@/lib/market'
 
 interface HistoryChartProps {
   selectedKey: string | null
@@ -34,6 +35,7 @@ export function HistoryChart({ selectedKey, onClose, basePath = '/currency', cur
   const [days, setDays] = useState(() => {
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
+      if (params.has('startDate') && params.has('endDate')) return 0;
       const d = params.get('days');
       if (d) return parseInt(d) || 7;
     }
@@ -43,6 +45,7 @@ export function HistoryChart({ selectedKey, onClose, basePath = '/currency', cur
   const [selectedYear, setSelectedYear] = useState<number | undefined>(() => {
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
+      if (params.has('startDate') && params.has('endDate')) return undefined;
       const y = params.get('year');
       if (y) return parseInt(y) || undefined;
     }
@@ -112,7 +115,7 @@ export function HistoryChart({ selectedKey, onClose, basePath = '/currency', cur
       if (days === 7300) {
         if (historyRes?.success && historyRes.data.length > 0) {
           const firstDate = new Date(historyRes.data[0].createdAt);
-          setCustomStartDate(formatDateForInput(firstDate));
+          setCustomStartDate(firstDate.toISOString().slice(0, 10));
         } else {
           const minYear = years.length > 0 ? Math.min(...years) : 1999;
           setCustomStartDate(`${minYear}-01-01`);
@@ -158,14 +161,21 @@ export function HistoryChart({ selectedKey, onClose, basePath = '/currency', cur
       url.searchParams.delete('startDate');
       url.searchParams.delete('endDate');
     }
-    window.history.pushState({}, '', url.pathname + url.search);
+    const location = url.pathname + url.search;
+    if (location !== window.location.pathname + window.location.search) {
+      window.history.pushState({}, '', location);
+    }
   }, [selectedKey, days, selectedYear, customStartDate, customEndDate]);
+
+  const marketPage = basePath === '/commodities'
+  const displayQuote = marketPage ? currencyData?.displayPrice ?? null : undefined
+  const displayUnit = displayQuote === null ? null : displayQuote?.unit
 
   const historyData = useMemo(() => {
     if (!historyRes?.success) return []
     const isIntraday = days === 1 && selectedYear === undefined;
-    return toChartPoints(historyRes.data, lang, isIntraday)
-  }, [historyRes, lang, days, selectedYear])
+    return toChartPoints(historyRes.data, lang, isIntraday, displayUnit)
+  }, [historyRes, lang, days, selectedYear, displayUnit])
 
   const stats = useMemo(() => {
     return getChartStats(historyData)
@@ -183,6 +193,7 @@ export function HistoryChart({ selectedKey, onClose, basePath = '/currency', cur
   }, [currency, selectedKey, t, lang]);
 
   const formatPrice = (price: number) => {
+    if (!Number.isFinite(price)) return '—';
     if (!currency) return String(price);
     const targetSymbol = currency.key.endsWith('_to_usd') ? '$' : (currency.key.startsWith('usd_to_uah') ? '₴' : (currency.key.startsWith('usd_to_rub') ? '₽' : ''));
     
@@ -195,6 +206,7 @@ export function HistoryChart({ selectedKey, onClose, basePath = '/currency', cur
       maximumFractionDigits: fractionDigits
     });
     
+    if (displayQuote) return `$${formatted} / ${marketUnitLabel(displayQuote.unit, lang)}`;
     return `${formatted} ${targetSymbol || currency.targetCurrency}`;
   };
 
@@ -208,7 +220,7 @@ export function HistoryChart({ selectedKey, onClose, basePath = '/currency', cur
     if (customStartDate && customEndDate) {
       const formatD = (dStr: string) => {
         const d = new Date(dStr);
-        return d.toLocaleDateString(getLocale(lang), { day: 'numeric', month: 'long', year: 'numeric' });
+        return d.toLocaleDateString(getLocale(lang), { timeZone: 'UTC', day: 'numeric', month: 'long', year: 'numeric' });
       };
       return `${t('currency.historyFor')} ${formatD(customStartDate)} — ${formatD(customEndDate)}`;
     }
@@ -255,7 +267,7 @@ export function HistoryChart({ selectedKey, onClose, basePath = '/currency', cur
         {currency && (
           <div className="text-left md:text-right shrink-0 whitespace-nowrap">
             <div className="text-xl sm:text-2xl font-semibold tracking-tight font-sans text-foreground">
-              {formatPrice(Number(currency.latestRate.price))}
+              {formatPrice(Number(marketPage ? displayQuote?.amount : currency.latestRate.price))}
             </div>
             <div className="text-xs text-muted-foreground font-medium mt-0.5">
               {t('currency.currentRate')}
@@ -398,7 +410,7 @@ export function HistoryChart({ selectedKey, onClose, basePath = '/currency', cur
                     const isIntraday = days === 1 && selectedYear === undefined;
                     return isIntraday 
                       ? dt.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' })
-                      : dt.toLocaleDateString(locale, { day: 'numeric', month: 'short' });
+                      : dt.toLocaleDateString(locale, { timeZone: 'UTC', day: 'numeric', month: 'short' });
                   }}
                   stroke="var(--border)"
                   tick={{ fill: 'var(--muted-foreground)', fontSize: 11, fontWeight: 500, fontFamily: 'var(--font-sans)' }}

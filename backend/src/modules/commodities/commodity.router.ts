@@ -1,6 +1,7 @@
 import { FastifyPluginAsyncZod } from 'fastify-type-provider-zod'
 import { z } from 'zod'
-import { CreateCommoditySchema, HistoryQuerySchema } from './commodity.schema'
+import { CreateCommoditySchema, HistoryQuerySchema, RateResponseSchema } from './commodity.schema'
+import { historyDateRange } from '../rates/history-range'
 
 export const commodityRouter: FastifyPluginAsyncZod = async (fastify) => {
     // GET /api/v2/commodities/rates - legacy format (like currency /rates)
@@ -45,6 +46,7 @@ export const commodityRouter: FastifyPluginAsyncZod = async (fastify) => {
                         nameUa: z.string().nullable(),
                         category: z.string(),
                         unit: z.string(),
+                        quoteDenomination: z.enum(['USD', 'USD_CENT', 'CAD']).nullable(),
                         exchange: z.string().nullable(),
                     }))
                 })
@@ -58,7 +60,7 @@ export const commodityRouter: FastifyPluginAsyncZod = async (fastify) => {
     fastify.get('/rates/list', {
         schema: {
             summary: 'Котировки сырья (Массив)',
-            description: 'Получает список всех сырьевых товаров с текущими ценами и трендами за 24 часа. Идеально для построения таблиц на фронтенде.',
+            description: 'Получает список всех сырьевых товаров с текущими ценами и трендами за 24 часа. displayPrice — готовая цена для отображения, prices — сохранённые форматы цены.',
             tags: ['Commodities'],
             querystring: z.object({
                 category: z.string().optional().describe('Фильтр по категории. Возможные значения: metals, commodities'),
@@ -95,7 +97,7 @@ export const commodityRouter: FastifyPluginAsyncZod = async (fastify) => {
     fastify.get('/rates/:key/history', {
         schema: {
             summary: 'История цен сырья',
-            description: 'Получает исторические цены сырья для построения графиков.\n\n**Параметры:**\n* `key` (строка) — тикер сырья (например, `"XAU"`)\n* `days` (число) — за сколько дней вернуть данные\n* `year` (число) — вернуть данные за конкретный год.',
+            description: 'Получает исторические цены сырья для построения графиков.\n\n**Параметры:**\n* `key` (строка) — тикер сырья (например, `"XAU"`)\n* `days` (число) — за сколько дней вернуть данные\n* `year` (число) — вернуть данные за конкретный год. startDate и endDate задают включительный диапазон дат в UTC. include=prices добавляет displayPrice и prices к каждой точке.',
             tags: ['Commodities'],
             params: z.object({
                 key: z.string().describe('Тикер сырьевого товара (например, XAU, BZ, NG)')
@@ -104,10 +106,7 @@ export const commodityRouter: FastifyPluginAsyncZod = async (fastify) => {
             response: {
                 200: z.object({
                     success: z.boolean(),
-                    data: z.array(z.object({
-                        price: z.number(),
-                        createdAt: z.date()
-                    }))
+                    data: z.array(RateResponseSchema)
                 }),
                 404: z.object({
                     success: z.boolean(),
@@ -117,9 +116,9 @@ export const commodityRouter: FastifyPluginAsyncZod = async (fastify) => {
         }
     }, async (req, reply) => {
         const { key } = req.params as { key: string }
-        const { days, year } = req.query as any
+        const { days, year, include, startDate, endDate } = req.query
         try {
-            const history = await fastify.commodityService.getHistory(key, days, year)
+            const history = await fastify.commodityService.getHistory(key, days, year, include === 'prices', historyDateRange(startDate, endDate))
             return { success: true, data: history }
         } catch (err: any) {
             if (err.message?.startsWith('Commodity not found')) {

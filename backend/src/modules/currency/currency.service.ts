@@ -1,6 +1,9 @@
+import { dailyHistory, type HistoryDateRange } from '../rates/history-range'
+import { divideQuotes, invertQuote, quoteChange, type CurrencyQuote } from './rate-math';
 import type { Rate } from "@/generated/prisma/client";
 import { CreateCurrencyDto } from "./dto/create-currency.dto";
 import { prisma } from "@/lib/prisma";
+import { formatLegacyRateDate } from "@/modules/rates/rates.schema";
 
 export class CurrencyService {
     async getAllCurrencies() {
@@ -55,11 +58,14 @@ export class CurrencyService {
         });
     }
 
-    async getHistory(key: string, days: number = 30, year?: number) {
+    async getHistory(key: string, days: number = 30, year?: number, range?: HistoryDateRange) {
         let dateStart = new Date();
         let dateEnd = new Date();
 
-        if (year) {
+        if (range) {
+            dateStart = range.start
+            dateEnd = range.end
+        } else if (year) {
             dateStart = new Date(Date.UTC(year, 0, 1, 0, 0, 0, 0));
             dateEnd = new Date(Date.UTC(year, 11, 31, 23, 59, 59, 999));
             
@@ -96,6 +102,8 @@ export class CurrencyService {
                 createdAt: true
             }
         });
+
+        if (range) return dailyHistory(rates).map(rate => ({ createdAt: rate.createdAt, price: Number(rate.price) }));
 
         let lastKnownPrice = 0;
         const initialRate = await prisma.rate.findFirst({
@@ -178,8 +186,10 @@ export class CurrencyService {
 
 
     async getLegacyRates(forceRefresh: boolean = false) {
-        const currencies = await this.getAllCurrencies();
-        
+        return this.formatLegacyRates(await this.getAllCurrencies(), forceRefresh);
+    }
+
+    formatLegacyRates(currencies: Awaited<ReturnType<CurrencyService['getAllCurrencies']>>, forceRefresh = false) {
         const ratesData: Record<string, any> = {};
         const symbolsMap: Record<string, any> = {};
         let latestDate: Date | null = null;
@@ -211,12 +221,7 @@ export class CurrencyService {
             }
         }
 
-        const formattedDate = latestDate 
-            ? new Intl.DateTimeFormat('ru-RU', {
-                day: '2-digit', month: '2-digit', year: 'numeric',
-                hour: '2-digit', minute: '2-digit', second: '2-digit'
-              }).format(latestDate).replace(',', '')
-            : 'N/A';
+        const formattedDate = formatLegacyRateDate(latestDate);
 
         return {
             success: true,
@@ -239,112 +244,63 @@ export class CurrencyService {
         
         const currencies = await this.getAllCurrencies();
         
-        let latestDate: Date | null = null;
+        const pairFor = (base: string, target: string): CurrencyQuote | undefined => {
+            if (base === target) return { current: 1, previous: 1 };
 
+            for (const flipped of [false, true]) {
+                const row = currencies.find(currency =>
+                    currency.baseCurrency === (flipped ? target : base) &&
+                    currency.targetCurrency === (flipped ? base : target) &&
+                    Number(currency.latestRate?.price) > 0
+                );
+                if (!row?.latestRate) continue;
+
+                const current = Number(row.latestRate.price);
+                const previous = row.stats24h.oldPrice > 0 ? row.stats24h.oldPrice : current;
+                const quote = { current, previous };
+                return flipped ? invertQuote(quote) : quote;
+            }
+
+            return undefined;
+        };
+
+        let latestDate: Date | null = null;
         for (const target of targets) {
             const targetUpper = LEGACY_NAME_MAP[target.toUpperCase()] || target.toUpperCase();
-            
-            if (excludeSource && fromUpper === targetUpper) {
+            if (excludeSource && normalizedFrom === targetUpper) continue;
+
+            const targetCurrency = currencies.find(c => c.baseCurrency === targetUpper || c.targetCurrency === targetUpper);
+            if (!targetCurrency) continue;
+
+            let quote = pairFor(normalizedFrom, targetUpper);
+            if (!quote) {
+                const fromUsd = pairFor(normalizedFrom, 'USD');
+                const targetUsd = pairFor(targetUpper, 'USD');
+                if (fromUsd && targetUsd) quote = divideQuotes(fromUsd, targetUsd);
+            }
+
+            const key = target.toLowerCase();
+            if (!quote || !Number.isFinite(quote.current) || !Number.isFinite(quote.previous)) {
+                results[key] = { error: 'Rate not found' };
                 continue;
             }
 
-            
-            const targetCurrency = currencies.find(c => 
-                c.baseCurrency === targetUpper || c.targetCurrency === targetUpper
-            );
+            const stats = quoteChange(quote);
+            const change = { absolute: stats.diff, percent: stats.percent, direction: stats.direction };
+            const value = Number((amount * quote.current).toFixed(8));
+            results[key] = {
+                currency: key,
+                value,
+                amount: value,
+                rate: Number(quote.current.toFixed(8)),
+                rate_change: change,
+                change,
+                symbol: targetCurrency.symbol,
+                emoji: targetCurrency.emoji,
+            };
 
-            const fromCurrency = currencies.find(c => 
-                c.baseCurrency === normalizedFrom || c.targetCurrency === normalizedFrom
-            );
-
-            if (targetCurrency) {
-                
-                const directPair = currencies.find(c => 
-                    c.baseCurrency === normalizedFrom && c.targetCurrency === targetUpper
-                );
-
-                const reversePair = currencies.find(c => 
-                    c.baseCurrency === targetUpper && c.targetCurrency === fromUpper
-                );
-
-            let rate = 0;
-            let stats = { diff: 0, percent: 0, direction: 'stable' };
-
-            if (directPair && directPair.latestRate) {
-                rate = Number(directPair.latestRate.price);
-                stats = directPair.stats24h;
-            } else if (reversePair && reversePair.latestRate) {
-                rate = 1 / Number(reversePair.latestRate.price);
-                stats = {
-                    diff: -reversePair.stats24h.diff,
-                    percent: -reversePair.stats24h.percent,
-                    direction: reversePair.stats24h.direction === 'up' ? 'down' : reversePair.stats24h.direction === 'down' ? 'up' : 'stable'
-                };
-            } else {
-                const fromToUsd = currencies.find(c => c.baseCurrency === normalizedFrom && c.targetCurrency === 'USD');
-                const usdToFrom = currencies.find(c => c.baseCurrency === 'USD' && c.targetCurrency === normalizedFrom);
-                
-                const targetToUsd = currencies.find(c => c.baseCurrency === targetUpper && c.targetCurrency === 'USD');
-                const usdToTarget = currencies.find(c => c.baseCurrency === 'USD' && c.targetCurrency === targetUpper);
-
-                let fromUsdRate = 0;
-                if (fromToUsd && fromToUsd.latestRate) fromUsdRate = Number(fromToUsd.latestRate.price);
-                else if (usdToFrom && usdToFrom.latestRate) fromUsdRate = 1 / Number(usdToFrom.latestRate.price);
-                else if (normalizedFrom === 'USD') fromUsdRate = 1;
-
-                let targetUsdRate = 0;
-                if (targetToUsd && targetToUsd.latestRate) targetUsdRate = Number(targetToUsd.latestRate.price);
-                else if (usdToTarget && usdToTarget.latestRate) targetUsdRate = 1 / Number(usdToTarget.latestRate.price);
-                else if (targetUpper === 'USD') targetUsdRate = 1;
-
-                if (fromUsdRate > 0 && targetUsdRate > 0) {
-                    rate = fromUsdRate / targetUsdRate;
-                    
-                    let fromPct = 0, targetPct = 0;
-                    if (fromToUsd) fromPct = fromToUsd.stats24h.percent / 100;
-                    else if (usdToFrom) fromPct = -usdToFrom.stats24h.percent / 100;
-                    
-                    if (targetToUsd) targetPct = targetToUsd.stats24h.percent / 100;
-                    else if (usdToTarget) targetPct = -usdToTarget.stats24h.percent / 100;
-                    
-                    const crossPct = ((1 + fromPct) / (1 + targetPct)) - 1;
-                    const crossPctDisp = Number((crossPct * 100).toFixed(2));
-                    
-                    stats = {
-                        diff: 0,
-                        percent: crossPctDisp,
-                        direction: crossPctDisp > 0 ? 'up' : crossPctDisp < 0 ? 'down' : 'stable'
-                    };
-                }
-            }
-
-                if (rate > 0) {
-                    results[target.toLowerCase()] = {
-                        currency: target.toLowerCase(),
-                        value: Number((amount * rate).toFixed(8)),
-                        amount: Number((amount * rate).toFixed(8)),
-                        rate: Number(rate.toFixed(8)),
-                        rate_change: {
-                            absolute: stats.diff,
-                            percent: stats.percent,
-                            direction: stats.direction
-                        },
-                        change: {
-                            absolute: stats.diff,
-                            percent: stats.percent,
-                            direction: stats.direction
-                        },
-                        symbol: targetCurrency.symbol,
-                        emoji: targetCurrency.emoji
-                    };
-
-                    if (targetCurrency.latestRate && (!latestDate || targetCurrency.latestRate.createdAt > latestDate)) {
-                        latestDate = targetCurrency.latestRate.createdAt;
-                    }
-                } else {
-                    results[target.toLowerCase()] = { error: 'Rate not found' };
-                }
-            }
+            const timestamp = targetCurrency.latestRate?.createdAt;
+            if (timestamp && (!latestDate || timestamp > latestDate)) latestDate = timestamp;
         }
 
         const actualDate = latestDate 

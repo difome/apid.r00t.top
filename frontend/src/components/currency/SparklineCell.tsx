@@ -1,18 +1,18 @@
 import { TrendingUp, TrendingDown, MinusIcon } from 'lucide-react';
-import { useCurrencyHistory } from '@/hooks/use-currencies';
+import type { HistoryPoint } from '@/types/market';
 import { useMemo } from 'react';
 import { Skeleton } from '@/components/ui/skeleton';
 
-export function SparklineCell({ currencyKey, days, type }: { currencyKey: string, days: number, type?: string }) {
-  const basePath = type === 'commodity' || type === 'metal' ? '/commodities' : '/currency';
-  const { data, isLoading } = useCurrencyHistory(currencyKey, days, undefined, undefined, undefined, basePath);
-
+export function SparklineCell({ history, isLoading, inverted }: {
+  history?: HistoryPoint[];
+  isLoading: boolean;
+  inverted: boolean;
+}) {
   const parsedData = useMemo(() => {
-    if (!data?.success || data.data.length === 0) return null;
-    const history = data.data;
-    const sorted = [...history].sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
-    
-    const prices = sorted.map(item => Number(item.price));
+    if (!history?.length) return null;
+    const prices = history.map(item => Number(item.price))
+      .filter(price => Number.isFinite(price) && price > 0)
+      .map(price => inverted ? 1 / price : price);
     if (prices.length < 2) return null;
 
     const first = prices[0];
@@ -38,7 +38,7 @@ export function SparklineCell({ currencyKey, days, type }: { currencyKey: string
     const color = isUp ? '#10b981' : isDown ? '#ef4444' : '#71717a';
 
     return { percent, points, color, isUp, isDown };
-  }, [data]);
+  }, [history, inverted]);
 
   if (isLoading) {
     return (

@@ -12,7 +12,7 @@ export class MinfinProvider implements ICurrencyProvider {
 
     async fetchRate(base: string, target: string): Promise<number> {
         if (!this.cache) {
-            const response = await fetch(this.url);
+            const response = await fetch(this.url, { signal: AbortSignal.timeout(8_000) });
             if (!response.ok) throw new Error(`Minfin error: ${response.statusText}`);
             this.cache = await response.json();
         }

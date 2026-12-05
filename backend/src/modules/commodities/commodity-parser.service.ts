@@ -1,3 +1,6 @@
+import type { ParserSyncStatus } from '@/modules/rates/market-refresh'
+import { acceptedRateFields, quoteMetadata, quoteSourceUnit, storedQuotePrices } from './quote-prices'
+import { quoteFxForWrite } from './quote-fx'
 import { chromium } from 'playwright';
 import fs from 'fs';
 import path from 'path';
@@ -51,50 +54,54 @@ const TRANSLATIONS: Record<string, { en: string, ru: string, uk: string }> = {
 };
 
 export class CommodityParserService {
-    private isRunning = false;
+    private activeRun?: Promise<ParserSyncStatus>;
 
     private async getAuthViaPlaywright() {
         console.log("[*] Getting fresh auth via Playwright...");
-        const browser = await chromium.launch({ headless: true });
-        const ctx = await browser.newContext({
-            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36"
-        });
-        const page = await ctx.newPage();
-        let token = "";
-
-        page.on('response', response => {
-            if (response.url().includes('/api/prices')) {
-                const reqToken = response.request().headers()['x-mc-token'];
-                if (reqToken) token = reqToken;
-            }
-        });
-
+        const browser = await chromium.launch({ headless: true, timeout: TIMEOUT });
         try {
-            await page.goto("https://metalcharts.org/", { waitUntil: "domcontentloaded", timeout: TIMEOUT });
+            const ctx = await browser.newContext({
+                userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36"
+            });
+            const page = await ctx.newPage();
+            let token = "";
+
+            page.on('response', response => {
+                if (response.url().includes('/api/prices')) {
+                    const reqToken = response.request().headers()['x-mc-token'];
+                    if (reqToken) token = reqToken;
+                }
+            });
+
+            try {
+                await page.goto("https://metalcharts.org/", { waitUntil: "domcontentloaded", timeout: TIMEOUT });
             
-            // Wait for the token to be captured by the response interceptor
-            let waitTime = 0;
-            while (!token && waitTime < 10000) {
-                await new Promise(resolve => setTimeout(resolve, 500));
-                waitTime += 500;
+                // Wait for the token to be captured by the response interceptor
+                let waitTime = 0;
+                while (!token && waitTime < 10000) {
+                    await new Promise(resolve => setTimeout(resolve, 500));
+                    waitTime += 500;
+                }
+            } catch (e) {
+                console.log("Goto timeout or error, proceeding anyway:", e);
             }
-        } catch (e) {
-            console.log("Goto timeout or error, proceeding anyway:", e);
+
+            const cookiesArr = await ctx.cookies();
+            const cookies = cookiesArr.reduce((acc, c) => {
+                acc[c.name] = c.value;
+                return acc;
+            }, {} as Record<string, string>);
+
+            if (!token) throw new Error("MetalCharts did not return a session token");
+
+            return {
+                cookies,
+                token,
+                timestamp: Date.now()
+            };
+        } finally {
+            await browser.close();
         }
-
-        const cookiesArr = await ctx.cookies();
-        const cookies = cookiesArr.reduce((acc, c) => {
-            acc[c.name] = c.value;
-            return acc;
-        }, {} as Record<string, string>);
-
-        await browser.close();
-
-        return {
-            cookies,
-            token,
-            timestamp: Date.now()
-        };
     }
 
     private loadAuth() {
@@ -127,6 +134,7 @@ export class CommodityParserService {
 
         return new Promise((resolve, reject) => {
             const req = https.get(url, {
+                signal: AbortSignal.timeout(TIMEOUT),
                 headers: {
                     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
                     "Cookie": cookieStr,
@@ -136,6 +144,12 @@ export class CommodityParserService {
                     "Accept": "application/json, text/plain, */*",
                 }
             }, (res) => {
+                res.on('error', reject);
+                if (res.statusCode !== 200) {
+                    res.resume();
+                    reject(new Error("MetalCharts HTTP " + res.statusCode));
+                    return;
+                }
                 let data = '';
                 res.on('data', chunk => data += chunk);
                 res.on('end', () => {
@@ -151,137 +165,144 @@ export class CommodityParserService {
         });
     }
 
-    private async processData(auth: any, url: string, category: string): Promise<{ success: boolean; logLines: string[] }> {
+    private async processData(auth: any, url: string, category: string) {
+        const res: any = await this.fetchPrices(auth, url);
+        if (!res?.success) throw new Error('MetalCharts response did not report success');
+
+        const items = Array.isArray(res.data) ? res.data : res.data?.items;
+        if (!Array.isArray(items) || items.length === 0) throw new Error('MetalCharts returned no quotes');
+
+        let updated = 0;
+        let failed = 0;
         const logLines: string[] = [];
-        try {
-            let res: any = await this.fetchPrices(auth, url);
-            if (!res.success) throw new Error("API not success");
 
-            const items = Array.isArray(res.data) ? res.data : (res.data.items || []);
-            
-            for (const info of items) {
-                const sym = info.symbol || info.ticker || info.code;
-                if (!sym) continue;
+        for (const info of items) {
+            const sym = info?.symbol || info?.ticker || info?.code;
+            const price = Number(info?.price ?? info?.currentPrice ?? info?.rate);
+            if (typeof sym !== 'string' || !sym || !Number.isFinite(price) || price <= 0) {
+                failed++;
+                logLines.push(`Quote unavailable: ${typeof sym === 'string' ? sym : category}`);
+                continue;
+            }
 
-                const price = info.price || info.currentPrice || info.rate;
-                const changePercent24h = info.changePercent24h || info.changePercent || info.percentChange || 0;
-                
-                if (!price) {
-                    logLines.push(`⚠️ ${sym}: ${category} data not available`);
-                    continue;
-                }
-
-                const t = TRANSLATIONS[sym] || { en: info.name || sym, ru: info.name || sym, uk: info.name || sym };
-
-                const c = await prisma.commodity.upsert({
+            try {
+                const change = Number(info.changePercent24h ?? info.changePercent ?? info.percentChange ?? 0);
+                const translations = TRANSLATIONS[sym] || { en: info.name || sym, ru: info.name || sym, uk: info.name || sym };
+                const commodity = await prisma.commodity.upsert({
                     where: { symbol: sym },
                     create: {
                         symbol: sym,
-                        name: t.en,
-                        nameRu: t.ru,
-                        nameUa: t.uk,
-                        category: category,
-                        unit: 'oz',
+                        name: translations.en,
+                        nameRu: translations.ru,
+                        nameUa: translations.uk,
+                        category,
+                        unit: quoteSourceUnit(sym) ?? 'oz',
                         source: 'metalcharts',
+                        ...quoteMetadata(sym, 'metalcharts'),
                         enabled: true,
-                        order: 0
+                        order: 0,
                     },
                     update: {
-                        name: t.en,
-                        nameRu: t.ru,
-                        nameUa: t.uk,
-                        category: category,
-                        source: 'metalcharts'
-                    }
+                        name: translations.en,
+                        unit: quoteSourceUnit(sym),
+                        nameRu: translations.ru,
+                        nameUa: translations.uk,
+                        category,
+                        source: 'metalcharts',
+                        ...quoteMetadata(sym, 'metalcharts'),
+                    },
                 });
 
-                if (c) {
-                    const lastRate = await prisma.commodityRate.findFirst({
-                        where: { commodityId: c.id },
-                        orderBy: { createdAt: 'desc' }
-                    });
+                const lastRate = await prisma.commodityRate.findFirst({
+                    where: { commodityId: commodity.id, ...acceptedRateFields(sym) },
+                    orderBy: { createdAt: 'desc' },
+                });
+                const fx = await quoteFxForWrite(sym);
+                const createdAt = new Date();
+                const prices = storedQuotePrices(sym, 'metalcharts', price, createdAt, fx);
+                await prisma.commodityRate.create({
+                    data: {
+                        commodityId: commodity.id,
+                        price,
+                        ...prices,
+                        changePercent24h: Number.isFinite(change) ? change : null,
+                        createdAt,
+                    },
+                });
 
-                    let direction = 'unchanged';
-                    if (lastRate) {
-                        if (price > Number(lastRate.price)) direction = 'up';
-                        else if (price < Number(lastRate.price)) direction = 'down';
-                    } else {
-                        direction = 'up';
-                    }
-
-                    await prisma.commodityRate.create({
-                        data: {
-                            commodityId: c.id,
-                            price,
-                            changePercent24h,
-                            createdAt: new Date()
-                        }
-                    });
-
-                    const icon = direction === 'up' ? '✅' : direction === 'down' ? '🔴' : 'ℹ️';
-                    logLines.push(`${icon} ${sym}: ${price} (${direction})`);
+                if (prices.dataIssue) {
+                    failed++;
+                    logLines.push(`Quote rejected: ${sym} (${prices.dataIssue})`);
+                } else if (sym === 'RS1' && prices.usdPerTonne == null) {
+                    failed++;
+                    logLines.push(`USD conversion unavailable: ${sym}`);
+                } else {
+                    updated++;
+                    const previousPrice = lastRate ? Number(lastRate.price) : price;
+                    const direction = price > previousPrice ? 'up' : price < previousPrice ? 'down' : 'unchanged';
+                    logLines.push(`${sym}: ${price} (${direction})`);
                 }
+            } catch (error) {
+                failed++;
+                logLines.push(`Failed to store ${sym}: ${error instanceof Error ? error.message : error}`);
             }
-            return { success: true, logLines };
-        } catch (e) {
-            console.error(`Failed to process ${category}`, e);
-            logLines.push(`Failed to process ${category}: ${e}`);
-            return { success: false, logLines };
         }
+
+        return { updated, failed, logLines };
     }
 
-    async run() {
-        if (this.isRunning) return;
-        this.isRunning = true;
-        
-        let status = 'success';
+    run(): Promise<ParserSyncStatus> {
+        return this.activeRun ??= this.sync().finally(() => {
+            this.activeRun = undefined;
+        });
+    }
+
+    private async sync(): Promise<ParserSyncStatus> {
+        let updated = 0;
+        let failed = 0;
         const allLogs: string[] = [];
+        const targets = [
+            { url: 'https://metalcharts.org/api/metals?sort=default&order=desc', category: 'metals' },
+            { url: 'https://metalcharts.org/api/commodities?sort=relevance&order=asc', category: 'commodities' },
+        ];
 
         try {
             let auth = await this.ensureAuth();
-
-            const targets = [
-                { url: "https://metalcharts.org/api/metals?sort=default&order=desc", category: "metals" },
-                { url: "https://metalcharts.org/api/commodities?sort=relevance&order=asc", category: "commodities" }
-            ];
-
             for (const target of targets) {
-                let result = await this.processData(auth, target.url, target.category);
-                if (!result.success) {
-                    console.log("Retrying auth...");
-                    auth = await this.getAuthViaPlaywright();
-                    this.saveAuth(auth);
-                    result = await this.processData(auth, target.url, target.category);
+                try {
+                    let result;
+                    try {
+                        result = await this.processData(auth, target.url, target.category);
+                    } catch {
+                        auth = await this.getAuthViaPlaywright();
+                        this.saveAuth(auth);
+                        result = await this.processData(auth, target.url, target.category);
+                    }
+                    updated += result.updated;
+                    failed += result.failed;
+                    allLogs.push(...result.logLines);
+                } catch (error) {
+                    failed++;
+                    allLogs.push(`Failed to read ${target.category}: ${error instanceof Error ? error.message : error}`);
                 }
-                allLogs.push(...result.logLines);
-                if (!result.success) status = 'error';
             }
-        } catch (e: any) {
-            status = 'error';
-            allLogs.push(`Critical error: ${e.message}`);
-        } finally {
-            this.isRunning = false;
+        } catch (error) {
+            failed++;
+            allLogs.push(`Critical error: ${error instanceof Error ? error.message : error}`);
         }
 
-        const summary = `Commodities sync completed. Processed: ${allLogs.length} items`;
-        const message = `${summary}; ${allLogs.join('; ')}`;
-
+        const status = updated === 0 ? 'error' : failed > 0 ? 'warning' : 'success';
+        const summary = `Commodities sync completed. Updated: ${updated}; failed: ${failed}`;
         await prisma.parsingLog.create({
-            data: {
-                status,
-                source: 'commodities',
-                message
-            }
+            data: { status, source: 'commodities', message: `${summary}; ${allLogs.join('; ')}` },
         });
 
-        // Cleanup old logs
         const thirtyDaysAgo = new Date();
         thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
         await prisma.parsingLog.deleteMany({
-            where: {
-                source: 'commodities',
-                createdAt: { lt: thirtyDaysAgo }
-            }
+            where: { source: 'commodities', createdAt: { lt: thirtyDaysAgo } },
         });
+
+        return status;
     }
 }

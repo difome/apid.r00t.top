@@ -10,6 +10,9 @@ let liveExamples: Record<string, any> = {}
 
 /** Карта: url паттерн → endpoint для фетча реальных данных */
 const EXAMPLE_SOURCES: Record<string, { path: string; method?: string; body?: any }> = {
+  '/api/v2/market/rates': { path: '/api/v2/market/rates' },
+  '/api/v2/market/sparklines': { path: '/api/v2/market/sparklines?kind=currency&keys=usd_to_uah,btc_to_usd&days=7' },
+  '/api/v2/rates': { path: '/api/v2/rates' },
   '/api/v2/currency/rates':  { path: '/api/v2/currency/rates' },
   '/api/v2/currency/currencies': { path: '/api/v2/currency/currencies' },
   '/api/v2/currency/rates/list': { path: '/api/v2/currency/rates/list' },

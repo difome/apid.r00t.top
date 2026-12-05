@@ -1,3 +1,4 @@
+import { quoteMetadata } from './quote-prices'
 import { prisma } from "@/lib/prisma"
 
 const COMMODITIES = [
@@ -60,6 +61,7 @@ export async function seedCommodities() {
             data: {
                 ...c,
                 source: 'investing',
+                ...quoteMetadata(c.symbol, 'investing'),
                 order: i,
                 enabled: true,
                 params: {} as any,

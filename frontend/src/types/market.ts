@@ -1,5 +1,7 @@
 export type TrendDirection = 'up' | 'down' | 'neutral' | 'stable'
 
+export type DisplayPrice = { amount: string; currency: string; unit: string }
+
 export type MarketRate = {
   price: number | string
   diff?: number | string | null
@@ -22,6 +24,7 @@ export type MarketAsset = {
   baseCurrency: string
   targetCurrency: string
   emoji?: string
+  displayPrice?: DisplayPrice | null
   symbol?: string
   latestRate: MarketRate
   stats24h: MarketStats24h
@@ -38,6 +41,7 @@ export type CommodityApiItem = {
   name: string
   nameRu?: string | null
   nameUa?: string | null
+  displayPrice?: DisplayPrice | null
   rate?: number | string | null
   latestRate?: MarketRate | null
   stats24h?: Partial<MarketStats24h> | null
@@ -56,6 +60,8 @@ export type ListResponse<T> = {
 export type HistoryPoint = {
   createdAt: string
   price: number | string
+  displayPrice?: DisplayPrice | null
+  prices?: DisplayPrice[]
 }
 
 export type HistoryResponse = ListResponse<HistoryPoint>

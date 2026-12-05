@@ -1,10 +1,12 @@
 import { prisma } from "@/lib/prisma";
+import type { ParserSyncStatus } from "@/modules/rates/market-refresh";
 import { ICurrencyProvider } from "./providers/base.provider";
 import { CoinbaseProvider } from "./providers/coinbase.provider";
 import { CBRProvider } from "./providers/cbr.provider";
 import { MinfinProvider } from "./providers/minfin.provider";
 
 export class CurrencyParserService {
+    private activeRun?: Promise<ParserSyncStatus>;
     private providers: ICurrencyProvider[] = [
         new CoinbaseProvider(),
         new CBRProvider(),
@@ -13,7 +15,13 @@ export class CurrencyParserService {
 
 
 
-    async run() {
+    run(): Promise<ParserSyncStatus> {
+        return this.activeRun ??= this.sync().finally(() => {
+            this.activeRun = undefined;
+        });
+    }
+
+    private async sync(): Promise<ParserSyncStatus> {
         const startTime = performance.now();
         let successCount = 0;
         let errorCount = 0;
@@ -43,6 +51,9 @@ export class CurrencyParserService {
                     }
 
                     const newPrice = await provider.fetchRate(currency.baseCurrency, currency.targetCurrency, currency.params);
+                    if (!Number.isFinite(newPrice) || newPrice <= 0) {
+                        throw new Error('Invalid exchange rate');
+                    }
 
                     const lastRate = await prisma.rate.findFirst({
                         where: { currencyKey: currency.key },
@@ -65,7 +76,7 @@ export class CurrencyParserService {
                         }
 
                         diff = newPrice - oldPrice;
-                        diffPercent = (diff / oldPrice) * 100;
+                        diffPercent = oldPrice > 0 ? (diff / oldPrice) * 100 : 0;
                         direction = diff > 0 ? 'up' : diff < 0 ? 'down' : 'stable';
                     }
 
@@ -91,7 +102,7 @@ export class CurrencyParserService {
             }
 
             const duration = Math.round(performance.now() - startTime);
-            const status = errorCount > 0 ? (successCount > 0 ? 'warning' : 'error') : 'success';
+            const status = errorCount > 0 ? (successCount + skipCount > 0 ? 'warning' : 'error') : 'success';
             const summary = `Total: ${currencies.length} (Updated: ${successCount}, Skipped: ${skipCount}, Failed: ${errorCount})`;
             const message = `${summary}; ${details.join('; ')}`.slice(0, 5000);
 
@@ -106,6 +117,7 @@ export class CurrencyParserService {
             });
 
             console.log('✨ All rates updated.');
+            return status;
         } catch (globalErr) {
             console.error('❌ Critical error in parser service:', globalErr);
             await prisma.parsingLog.create({
@@ -116,6 +128,7 @@ export class CurrencyParserService {
                     createdAt: new Date()
                 }
             });
+            return 'error';
         }
     }
 }

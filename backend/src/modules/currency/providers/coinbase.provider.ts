@@ -34,6 +34,7 @@ export class CoinbaseProvider implements ICurrencyProvider {
         };
 
         const response = await fetch(this.graphqlUrl, {
+            signal: AbortSignal.timeout(8_000),
             method: 'POST',
             headers: {
                 "Content-Type": "application/json",
@@ -56,7 +57,7 @@ export class CoinbaseProvider implements ICurrencyProvider {
 
 
     private async fetchRest(base: string, target: string): Promise<number> {
-        const response = await fetch(`${this.restUrl}/prices/${base}-${target}/spot`);
+        const response = await fetch(`${this.restUrl}/prices/${base}-${target}/spot`, { signal: AbortSignal.timeout(8_000) });
         if (!response.ok) throw new Error(`Coinbase REST error: ${response.statusText}`);
         const json = await response.json() as any;
         return parseFloat(json.data.amount);

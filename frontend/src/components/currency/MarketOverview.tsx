@@ -4,6 +4,9 @@ import type { MarketAsset } from "@/types/market"
 import { useTranslation } from 'react-i18next'
 import { useState, useMemo } from "react"
 import { SparklineCell } from "./SparklineCell"
+import { useMarketSparklines } from "@/hooks/use-currencies"
+import { isInvertedMarketPair, marketDisplayAmount, marketTrend, marketUnitLabel } from "@/lib/market"
+import { getLocale } from "@/lib/history-chart"
 import { Input } from "@/components/ui/input"
 import {
   Select,
@@ -50,6 +53,8 @@ export function MarketOverview({ currencies, converterMap, symbolsMap, onSelect,
   }, [symbolsMap]);
 
   const [selectedPeriod, setSelectedPeriod] = useState(periods[0]);
+  const keys = useMemo(() => currencies.map(asset => asset.key).sort(), [currencies])
+  const series = useMarketSparklines(defaultTab === 'commodity' ? 'commodities' : 'currency', keys, selectedPeriod.days)
 
   const isCryptoAsset = (asset: MarketAsset | string) => {
     if (typeof asset !== 'string' && asset.type === 'commodity') return false;
@@ -102,32 +107,6 @@ export function MarketOverview({ currencies, converterMap, symbolsMap, onSelect,
   const getTabLabel = (tab: string) => {
     const l = lang === 'uk' ? 'uk' : 'ru';
     return tabLabels[tab][l] || tabLabels[tab]['ru'];
-  };
-
-  const getPriceInDisplayCurrency = (c: MarketAsset) => {
-    let priceUsd = Number(c.latestRate.price);
-    
-    // Normalize to USD
-    if (c.targetCurrency.toUpperCase() !== 'USD') {
-      if (c.baseCurrency.toUpperCase() === 'USD') {
-        priceUsd = 1 / priceUsd;
-      }
-    } else if (c.baseCurrency.toUpperCase() === 'USD') {
-      priceUsd = 1;
-    }
-
-    if (displayCurrency === 'USD') return priceUsd;
-
-    const directKey = `usd_to_${displayCurrency.toLowerCase()}`;
-    const reverseKey = `${displayCurrency.toLowerCase()}_to_usd`;
-    
-    if (converterMap[directKey]) {
-      return priceUsd * converterMap[directKey];
-    } else if (converterMap[reverseKey]) {
-      return priceUsd * (1 / converterMap[reverseKey]);
-    }
-    
-    return priceUsd; // fallback if conversion not found
   };
 
   return (
@@ -267,13 +246,13 @@ export function MarketOverview({ currencies, converterMap, symbolsMap, onSelect,
           </thead>
           <tbody>
             {filteredCurrencies.map((c, idx) => {
-              const price = getPriceInDisplayCurrency(c);
-              // Avoid showing fiat/fiat pairs that match the selected currency (e.g. USD/RUB when displaying RUB is 1)
-              if (c.baseCurrency.toUpperCase() === displayCurrency && c.targetCurrency.toUpperCase() === 'USD') return null;
-
-              const isReversed = c.baseCurrency.toUpperCase() === 'USD' && !isCryptoAsset(c.key);
+              const price = marketDisplayAmount(c, displayCurrency, converterMap);
+              const trend = marketTrend(c);
+              const unit = c.displayPrice ? marketUnitLabel(c.displayPrice.unit, lang) : '';
+              const isReversed = isInvertedMarketPair(c);
               const displayName = isReversed ? (c.targetName || c.targetCurrency) : (c.baseName || c.baseCurrency);
               const displayCode = isReversed ? c.targetCurrency : c.baseCurrency;
+              if (c.type !== 'commodity' && displayCode.toUpperCase() === displayCurrency) return null;
 
               return (
                 <tr 
@@ -302,24 +281,29 @@ export function MarketOverview({ currencies, converterMap, symbolsMap, onSelect,
                   <td className="px-4 py-3 text-right">
                     <div className="flex flex-col items-end">
                       <span className="text-sm font-semibold tracking-tight text-foreground flex items-center justify-end">
-                        <span className="text-muted-foreground font-medium text-xs mr-1">{(symbolsMap as Record<string, CurrencyMeta | undefined>)[displayCurrency]?.symbol || displayCurrency}</span>
-                        {price.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 6 })}
+                        {price === null || !Number.isFinite(price) ? '—' : (
+                          <>
+                            <span className="text-muted-foreground font-medium text-xs mr-1">{symbolsMap[displayCurrency]?.symbol ?? (displayCurrency === 'USD' ? '$' : displayCurrency)}</span>
+                            {price.toLocaleString(getLocale(lang), { minimumFractionDigits: 2, maximumFractionDigits: 8 })}
+                            {unit && <span className="text-muted-foreground text-xs ml-1">/ {unit}</span>}
+                          </>
+                        )}
                       </span>
                     </div>
                   </td>
                   <td className="px-4 py-3 text-right">
                     <span className={`inline-flex items-center gap-1 text-xs font-semibold ${
-                      c.stats24h.direction === 'up' ? 'text-emerald-500' :
-                      c.stats24h.direction === 'down' ? 'text-red-500' :
+                      trend.direction === 'up' ? 'text-emerald-500' :
+                      trend.direction === 'down' ? 'text-red-500' :
                       'text-muted-foreground'
                     }`}>
-                      {c.stats24h.direction === 'up' ? <TrendingUp className="w-3.5 h-3.5" /> :
-                       c.stats24h.direction === 'down' ? <TrendingDown className="w-3.5 h-3.5" /> :
+                      {trend.direction === 'up' ? <TrendingUp className="w-3.5 h-3.5" /> :
+                       trend.direction === 'down' ? <TrendingDown className="w-3.5 h-3.5" /> :
                        <MinusIcon className="w-3.5 h-3.5" />}
-                      ~{c.stats24h.direction === 'up' ? '+' : ''}{c.stats24h.percent.toFixed(2)}%
+                      ~{trend.direction === 'up' ? '+' : ''}{trend.percent.toFixed(2)}%
                     </span>
                   </td>
-                    <SparklineCell currencyKey={c.key} type={c.type} days={selectedPeriod.days} />
+                    <SparklineCell history={series.data?.[c.key]} isLoading={series.isLoading} inverted={isReversed} />
                 </tr>
               );
             })}

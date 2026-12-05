@@ -128,6 +128,12 @@ model Holiday {
 }
 
 
+enum CommodityQuoteDenomination {
+  USD
+  USD_CENT
+  CAD
+}
+
 model Commodity {
   id              Int             @id @default(autoincrement())
   symbol          String          @unique // XAU, CL1, NG/USD, etc.
@@ -136,6 +142,8 @@ model Commodity {
   nameUa          String?         // Золото, Нафта WTI
   category        String          // metals_precious, metals_base, energy, grains, softs, livestock, other
   unit            String          // oz, lb, mt, bbl, bushel
+  quoteDenomination CommodityQuoteDenomination?
+  kgPerQuoteUnit  Decimal?        @db.Decimal(16, 10)
   exchange        String?         // COMEX, ICE, CBOT, LME, NYMEX
   source          String          // investing
   params          Json?           // investing slugs etc.
@@ -147,11 +155,20 @@ model Commodity {
   rates CommodityRate[]
 }
 
+enum CommodityRateIssue {
+  WRONG_INSTRUMENT
+  INVALID_PRICE
+}
+
 model CommodityRate {
   id              Int             @id @default(autoincrement())
   commodity       Commodity       @relation(fields: [commodityId], references: [id])
   commodityId     Int
   price           Decimal         @db.Decimal(20, 4)
+  dataIssue       CommodityRateIssue?
+  usdPerQuoteUnit Decimal?        @db.Decimal(30, 8)
+  usdPerKg        Decimal?        @db.Decimal(30, 8)
+  usdPerTonne     Decimal?        @db.Decimal(30, 8)
   change24h       Decimal?        @db.Decimal(20, 4)
   changePercent24h Decimal?       @db.Decimal(10, 4)
   high24h         Decimal?        @db.Decimal(20, 4)
